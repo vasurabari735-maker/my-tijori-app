@@ -1,0 +1,10 @@
+streamlit
+yfinance
+pandas
+pandas-ta
+smartapi-python
+pyotp
+logzero
+websocket-client
+requests
+beautifulsoup4
