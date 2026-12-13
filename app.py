@@ -2,7 +2,7 @@ import streamlit as st
 import pandas as pd
 from google import genai
 from engine import analyze_stock_data, get_news_and_sentiment, fetch_nse_announcements, scrape_company_website
-from broker_api import get_angel_live_ltp, get_zerodha_login_url, fetch_zerodha_holdings
+from broker_api import get_angel_live_ltp, fetch_angel_holdings
 
 st.set_page_config(page_title="My Personal Tijori Pro", page_icon="📈", layout="centered")
 
@@ -36,30 +36,25 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 st.title("📈 My Personal Tijori Pro")
-st.caption("Angel One Live • Zerodha Portfolio • Auto NSE & AI")
+st.caption("Angel One Live • Auto NSE Filings • AI Analyzer")
 
 # --- AUTO-LOAD GEMINI KEY FROM SECRETS ---
 default_gemini = st.secrets.get("GEMINI_API_KEY", "")
 
 with st.sidebar:
-    st.header("🔑 API & Broker Setup")
+    st.header("🔑 API & Angel One Setup")
     gemini_key = st.text_input("Gemini API Key:", value=default_gemini, type="password")
     if default_gemini:
-        st.caption("✅ Gemini Key Secrets se auto-loaded hai.")
+        st.caption("✅ Gemini Key auto-loaded hai.")
     
     st.divider()
-    st.subheader("⚡ Angel One (Live Price)")
+    st.subheader("⚡ Angel One SmartAPI (Free)")
     angel_key = st.text_input("SmartAPI Key:", type="password")
     angel_id = st.text_input("Client ID:")
     angel_pin = st.text_input("MPIN:", type="password")
     angel_totp = st.text_input("TOTP Secret Key:", type="password")
 
-    st.divider()
-    st.subheader("💼 Zerodha (Portfolio Sync)")
-    kite_key = st.text_input("Kite API Key:", type="password")
-    kite_secret = st.text_input("Kite API Secret:", type="password")
-
-app_mode = st.radio("Mode:", ["🔍 Deep Scan", "📋 Watchlist", "💼 My Portfolio"], horizontal=True)
+app_mode = st.radio("Mode:", ["🔍 Deep Scan", "📋 Watchlist", "💼 Angel Portfolio"], horizontal=True)
 
 def render_card(name, curr, ideal, status, desc=""):
     cls = "badge-good" if status == "Good" else ("badge-avg" if status == "Average" else "badge-bad")
@@ -216,43 +211,39 @@ elif app_mode == "📋 Watchlist":
             st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
 # ==========================================
-# MODE 3: ZERODHA PORTFOLIO HEALTH CHECK
+# MODE 3: ANGEL ONE PORTFOLIO HEALTH CHECK
 # ==========================================
 else:
-    st.markdown("### 💼 Zerodha Portfolio Health Check")
-    if not kite_key or not kite_secret:
-        st.info("👈 Left sidebar (`>`) mein apni **Zerodha Kite API Key aur Secret** dalein.")
+    st.markdown("### 💼 Angel One Portfolio Health Check")
+    if not all([angel_key, angel_id, angel_pin, angel_totp]):
+        st.info("👈 Left sidebar (`>>`) mein apni **Angel One SmartAPI Key, Client ID, MPIN aur TOTP Secret** dalein.")
     else:
-        login_url = get_zerodha_login_url(kite_key)
-        st.markdown(f"**Step 1:** [🔗 Zerodha Kite Login Karein]({login_url}) aur login ke baad browser URL se `request_token=` ke baad wala code copy karein.")
-        req_token = st.text_input("Step 2: Request Token yahan paste karein:")
-        
-        if req_token and st.button("Sync & Scan My Holdings 🚀", use_container_width=True):
-            try:
-                with st.spinner("Zerodha se aapke stocks fetch ho rahe hain..."):
-                    holdings = fetch_zerodha_holdings(kite_key, kite_secret, req_token)
-                
-                if not holdings:
-                    st.warning("Aapke Zerodha account mein abhi koi holding nahi mili.")
-                else:
-                    p_rows = []
-                    bar = st.progress(0)
-                    for idx, h in enumerate(holdings):
-                        sym = h["tradingsymbol"]
-                        qty = h["quantity"]
-                        avg_p = round(h["average_price"], 2)
-                        ltp = round(h["last_price"], 2)
-                        pnl = round((ltp - avg_p) * qty, 2)
-                        
-                        d = analyze_stock_data(sym)
-                        sc = round((d['base_score'] / 80) * 100) if d else 0
-                        verdict = "🟢 Hold/Add" if sc >= 70 else ("🟡 Watch" if sc >= 45 else "🔴 Review/Exit")
-                        
-                        p_rows.append({
-                            "Stock": sym, "Qty": qty, "Avg": f"₹{avg_p}", "LTP": f"₹{ltp}",
-                            "P&L": f"₹{pnl}", "Score": f"{sc}/100", "Action": verdict
-                        })
-                        bar.progress((idx + 1) / len(holdings))
-                    st.dataframe(pd.DataFrame(p_rows), use_container_width=True, hide_index=True)
-            except Exception as e:
-                st.error(f"Zerodha Sync Error: {e}")
+        if st.button("Sync & Scan My Angel One Holdings 🚀", use_container_width=True):
+            with st.spinner("Angel One se aapke holdings fetch ho rahe hain..."):
+                holdings, err = fetch_angel_holdings(angel_key, angel_id, angel_pin, angel_totp)
+            
+            if err:
+                st.error(f"❌ {err}")
+            elif not holdings:
+                st.warning("Aapke Angel One account mein abhi koi holding nahi mili.")
+            else:
+                p_rows = []
+                bar = st.progress(0)
+                for idx, h in enumerate(holdings):
+                    raw_sym = h.get("tradingsymbol", "")
+                    sym = raw_sym.replace("-EQ", "").strip()
+                    qty = int(h.get("quantity", 0))
+                    avg_p = round(float(h.get("averageprice", 0)), 2)
+                    ltp = round(float(h.get("ltp", 0)), 2)
+                    pnl = round((ltp - avg_p) * qty, 2)
+                    
+                    d = analyze_stock_data(sym)
+                    sc = round((d['base_score'] / 80) * 100) if d else 0
+                    verdict = "🟢 Hold/Add" if sc >= 70 else ("🟡 Watch" if sc >= 45 else "🔴 Review/Exit")
+                    
+                    p_rows.append({
+                        "Stock": sym, "Qty": qty, "Avg": f"₹{avg_p}", "LTP": f"₹{ltp}",
+                        "P&L": f"₹{pnl}", "Score": f"{sc}/100", "Action": verdict
+                    })
+                    bar.progress((idx + 1) / len(holdings))
+                st.dataframe(pd.DataFrame(p_rows), use_container_width=True, hide_index=True)
