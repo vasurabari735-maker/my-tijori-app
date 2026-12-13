@@ -180,7 +180,7 @@ Website: {web_text}
 NSE Filings: {nse_str}
 News: {news_str}"""
                             client = genai.Client(api_key=gemini_key)
-                            resp = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+                            resp = client.models.generate_content(model="gemini-3.5-flash-lite", "gemini-3-flash-preview", contents=prompt)
                             st.markdown(resp.text)
 
                 st.divider()
