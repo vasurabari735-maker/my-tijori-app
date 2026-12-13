@@ -3,7 +3,10 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 import requests
+from bs4 import BeautifulSoup
 import xml.etree.ElementTree as ET
+from pypdf import PdfReader
+from google import genai
 
 # --- PAGE CONFIG ---
 st.set_page_config(page_title="My Personal Tijori Pro", page_icon="📈", layout="centered")
@@ -18,9 +21,15 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 st.title("📈 My Personal Tijori Pro")
-st.caption("Techno-Funda Analyzer • Sector-Adjusted • Watchlist Scanner")
+st.caption("Auto NSE Filings • Website Scraper • Techno-Funda Analyzer")
 
-# --- MODE SELECTION (SINGLE STOCK vs WATCHLIST) ---
+# --- SIDEBAR FOR API KEYS ---
+with st.sidebar:
+    st.header("🔑 AI & API Settings")
+    gemini_key = st.text_input("Gemini API Key (Auto AI ke liye):", type="password", help="aistudio.google.com se free key lein")
+    st.caption("Key sirf aapke current session mein use hoti hai.")
+
+# --- MODE SELECTION ---
 app_mode = st.radio("Mode Chunein:", ["🔍 Single Stock Deep Scan", "📋 Watchlist Scanner"], horizontal=True)
 
 # --- PURE PYTHON TECHNICALS ---
@@ -43,7 +52,52 @@ def calc_cagr(end_val, start_val, years):
         return round(((end_val / start_val) ** (1 / years) - 1) * 100, 2)
     return 0.0
 
-# --- CORE STOCK ANALYZER FUNCTION ---
+# --- AUTO SCRAPER: NSE FILINGS & COMPANY WEBSITE ---
+def fetch_nse_announcements(symbol_clean):
+    """NSE ki official corporate announcements API se latest filings aur PDF links nikalta hai."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://www.nseindia.com/companies-listing/corporate-filings-announcements"
+    }
+    session = requests.Session()
+    announcements = []
+    try:
+        session.get("https://www.nseindia.com", headers=headers, timeout=6)
+        url = f"https://www.nseindia.com/api/corporate-announcements?index=equities&symbol={symbol_clean}"
+        resp = session.get(url, headers=headers, timeout=8)
+        if resp.status_code == 200:
+            data = resp.json()
+            for item in data[:12]:
+                announcements.append({
+                    "date": item.get("an_dt", ""),
+                    "subject": item.get("desc", ""),
+                    "details": item.get("attchmntText", ""),
+                    "pdf_url": item.get("attchmntFile", "")
+                })
+    except Exception:
+        pass
+    return announcements
+
+def scrape_company_website(website_url):
+    """Company ki official website se unke products, business aur operations ka text nikalta hai."""
+    if not website_url:
+        return ""
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    collected_text = []
+    try:
+        resp = requests.get(website_url, headers=headers, timeout=7)
+        if resp.status_code == 200:
+            soup = BeautifulSoup(resp.text, "html.parser")
+            for tag in soup(["script", "style", "nav", "footer"]):
+                tag.decompose()
+            text = " ".join(soup.stripped_strings)
+            collected_text.append(f"Main Website ({website_url}): {text[:6000]}")
+    except Exception:
+        pass
+    return "\n".join(collected_text)
+
+# --- CORE STOCK ANALYZER ---
 def analyze_stock_data(ticker_clean):
     symbol = f"{ticker_clean}.NS"
     stock = yf.Ticker(symbol)
@@ -57,7 +111,6 @@ def analyze_stock_data(ticker_clean):
     prev_close = round(hist['Close'].iloc[-2], 2)
     day_change = round(((curr_price - prev_close) / prev_close) * 100, 2)
 
-    # Technicals
     hist['DMA_50'] = hist['Close'].rolling(window=50).mean()
     hist['DMA_200'] = hist['Close'].rolling(window=200).mean()
     hist['RSI'] = calc_rsi(hist['Close'], 14)
@@ -73,7 +126,6 @@ def analyze_stock_data(ticker_clean):
     curr_vol = hist['Volume'].iloc[-1]
     vol_ratio = round(curr_vol / avg_vol, 2) if avg_vol > 0 else 1.0
 
-    # Deeper Financials (3-Yr Sales & Profit CAGR + Interest Coverage + ROCE)
     sales_cagr, profit_cagr, int_cov, roce = 0.0, 0.0, 0.0, 0.0
     try:
         inc = stock.financials
@@ -81,13 +133,9 @@ def analyze_stock_data(ticker_clean):
         if not inc.empty and inc.shape[1] >= 3:
             yrs = min(3, inc.shape[1] - 1)
             if 'Total Revenue' in inc.index:
-                rev_new = inc.loc['Total Revenue'].iloc[0]
-                rev_old = inc.loc['Total Revenue'].iloc[yrs]
-                sales_cagr = calc_cagr(rev_new, rev_old, yrs)
+                sales_cagr = calc_cagr(inc.loc['Total Revenue'].iloc[0], inc.loc['Total Revenue'].iloc[yrs], yrs)
             if 'Net Income' in inc.index:
-                prof_new = inc.loc['Net Income'].iloc[0]
-                prof_old = inc.loc['Net Income'].iloc[yrs]
-                profit_cagr = calc_cagr(prof_new, prof_old, yrs)
+                profit_cagr = calc_cagr(inc.loc['Net Income'].iloc[0], inc.loc['Net Income'].iloc[yrs], yrs)
             if 'EBIT' in inc.index and 'Interest Expense' in inc.index:
                 ebit = inc.loc['EBIT'].iloc[0]
                 interest = abs(inc.loc['Interest Expense'].iloc[0])
@@ -100,7 +148,6 @@ def analyze_stock_data(ticker_clean):
     except Exception:
         pass
 
-    # Standard Fundamentals
     roe = round((info.get('returnOnEquity') or 0) * 100, 2)
     de_ratio = round((info.get('debtToEquity') or 0) / 100, 2)
     pe_ratio = round(info.get('trailingPE') or 0, 2)
@@ -112,7 +159,6 @@ def analyze_stock_data(ticker_clean):
     sector = info.get('sector', 'N/A')
     is_financial = 'Financial' in str(sector) or 'Bank' in str(info.get('industry', ''))
 
-    # Scoring Engine (0 to 100)
     score = 0
     if is_financial:
         score += 15 if roe >= 15 else (8 if roe >= 11 else 0)
@@ -126,7 +172,6 @@ def analyze_stock_data(ticker_clean):
         score += 10 if sales_cagr >= 15 else (5 if sales_cagr >= 8 else 0)
         score += 10 if profit_cagr >= 18 else (5 if profit_cagr >= 10 else 0)
 
-    # Technical Points (Max 30)
     score += 10 if curr_price > dma_200 else 0
     score += 8 if curr_price > dma_50 else 0
     score += 7 if 40 <= rsi <= 65 else (3 if 30 <= rsi < 40 else 0)
@@ -192,31 +237,32 @@ if app_mode == "🔍 Single Stock Deep Scan":
         st.button("Scan 🚀", use_container_width=True)
 
     if ticker_raw:
-        with st.spinner(f"{ticker_raw.upper()} ka deep analysis chal raha hai..."):
-            data = analyze_stock_data(ticker_raw.upper().strip())
+        ticker_clean = ticker_raw.upper().strip()
+        with st.spinner(f"{ticker_clean} ka deep analysis chal raha hai..."):
+            data = analyze_stock_data(ticker_clean)
 
             if not data:
-                st.error("❌ Stock nahi mila! Sahi NSE symbol dalein (jaise RELIANCE, SBIN, INFOSYS).")
+                st.error("❌ Stock nahi mila! Sahi NSE symbol dalein (jaise RELIANCE, SBIN, INFY).")
             else:
                 info = data["info"]
-                company_name = info.get('shortName', ticker_raw)
+                company_name = info.get('shortName', ticker_clean)
+                website_url = info.get('website', '')
                 news_list, pos_s, neg_s = get_news_and_sentiment(company_name)
 
-                # Add News Sentiment (Max 20) to Base Score (Max 80)
                 sent_pts = 18 if pos_s > neg_s else (10 if pos_s == neg_s else 3)
                 sent_verdict = "🟢 Bullish" if pos_s > neg_s else ("🟡 Neutral" if pos_s == neg_s else "🔴 Bearish")
                 total_score = data["base_score"] + sent_pts
 
-                st.subheader(f"{info.get('longName', ticker_raw.upper())}")
+                st.subheader(f"{info.get('longName', ticker_clean)}")
                 mode_badge = "🏦 Banking/Finance Benchmarks Active" if data["is_financial"] else f"🏭 Sector: {info.get('sector', 'N/A')}"
-                st.caption(f"{mode_badge} | Industry: {info.get('industry', 'N/A')}")
+                st.caption(f"{mode_badge} | Website: {website_url if website_url else 'N/A'}")
 
                 m1, m2 = st.columns(2)
                 m1.metric("Current Price", f"₹{data['curr_price']}", f"{data['day_change']}%")
                 overall_tag = "🟢 STRONG BUY ZONE" if total_score >= 75 else ("🟡 HOLD / WATCH" if total_score >= 50 else "🔴 WEAK / AVOID")
                 m2.metric("Overall Health Score", f"{total_score} / 100", overall_tag, delta_color="off")
 
-                tab1, tab2, tab3, tab4 = st.tabs(["📊 Fundamentals", "📈 Technicals", "📰 News & AI", "🏢 Business"])
+                tab1, tab2, tab3, tab4 = st.tabs(["📊 Fundamentals", "📈 Technicals", "📰 News", "🏢 Auto NSE & AI"])
 
                 with tab1:
                     st.markdown("### Fundamental Ratio Ratings")
@@ -258,7 +304,7 @@ if app_mode == "🔍 Single Stock Deep Scan":
                                           "Pichle 3 saal mein net profit badhne ki salana raftar.")
                         render_ratio_card("Interest Coverage Ratio", f"{data['int_cov']}x", "> 5.0x",
                                           "Good" if data['int_cov'] >= 5 else ("Average" if data['int_cov'] >= 2 else "Bad"),
-                                          "Munafe se karz ka byaj chukane ki shamta (0x matlab company debt-free hai).")
+                                          "Munafe se karz ka byaj chukane ki shamta.")
                         render_ratio_card("Operating Profit Margin", f"{data['opm']}%", "> 18.0%",
                                           "Good" if data['opm'] >= 18 else ("Average" if data['opm'] >= 10 else "Bad"),
                                           "Core business se hone wala munafa %.")
@@ -287,69 +333,5 @@ if app_mode == "🔍 Single Stock Deep Scan":
                                       "Good" if data['macd_val'] > data['macd_sig'] else "Bad",
                                       "MACD line signal line ke upar ho toh bullish momentum hota hai.")
                     render_ratio_card("Volume Spike (vs 20D Avg)", f"{data['vol_ratio']}x", "> 1.2x (With Price Up)",
-                                      "Good" if (data['vol_ratio'] >= 1.2 and data['day_change'] > 0) else ("Bad" if (data['vol_ratio'] >= 1.5 and data['day_change'] < 0) else "Average"),
-                                      "Bade institutional buyers ki activity dikhata hai.")
-
-                    st.markdown("#### 1-Year Price & Moving Averages")
-                    st.line_chart(data['hist'][['Close', 'DMA_50', 'DMA_200']])
-
-                with tab3:
-                    st.markdown("### Market Sentiment Prediction")
-                    st.info(f"**Current News Sentiment:** {sent_verdict} (Positive: {pos_s} | Negative: {neg_s})")
-                    if news_list:
-                        for n in news_list:
-                            st.markdown(f"**{n['sentiment']}** — [{n['title']}]({n['link']})  \n<small style='color:gray;'>{n['date']}</small>", unsafe_allow_html=True)
-                            st.divider()
-                    else:
-                        st.write("Abhi koi badi news nahi mili.")
-
-                with tab4:
-                    st.markdown("### Company Profile & Operations")
-                    st.write(info.get('longBusinessSummary', 'Business summary uplabdh nahi hai.'))
-                    fin_df = pd.DataFrame({
-                        "Metric": ["Market Cap (Cr)", "52-Week High", "52-Week Low", "Dividend Yield"],
-                        "Value": [
-                            f"₹{round((info.get('marketCap') or 0)/10000000, 2)} Cr",
-                            f"₹{info.get('fiftyTwoWeekHigh', 'N/A')}",
-                            f"₹{info.get('fiftyTwoWeekLow', 'N/A')}",
-                            f"{round((info.get('dividendYield') or 0)*100, 2)}%"
-                        ]
-                    })
-                    st.table(fin_df)
-
-# ==========================================
-# MODE 2: WATCHLIST QUICK SCANNER
-# ==========================================
-else:
-    st.markdown("### 📋 My Watchlist Scanner")
-    st.caption("Comma (,) lagakar apne pasandida NSE stocks dalein aur ek saath sabka score dekhein.")
-    watchlist_input = st.text_area("Stocks List:", value="TCS, RELIANCE, HDFCBANK, TATAMOTORS, ITC, INFY")
-    
-    if st.button("Scan All Watchlist Stocks 🚀", use_container_width=True):
-        tickers = [t.strip().upper() for t in watchlist_input.split(",") if t.strip()]
-        results = []
-        progress = st.progress(0)
-        
-        for idx, t in enumerate(tickers):
-            d = analyze_stock_data(t)
-            if d:
-                # Base score is out of 80 (excluding news to keep bulk scan super fast)
-                scaled_score = round((d['base_score'] / 80) * 100)
-                verdict = "🟢 Strong" if scaled_score >= 70 else ("🟡 Average" if scaled_score >= 45 else "🔴 Weak")
-                trend = "📈 Above 200DMA" if d['curr_price'] > d['dma_200'] else "📉 Below 200DMA"
-                results.append({
-                    "Stock": t,
-                    "Price": f"₹{d['curr_price']}",
-                    "Score": f"{scaled_score}/100",
-                    "Verdict": verdict,
-                    "Trend": trend,
-                    "RSI": d['rsi'],
-                    "ROE": f"{d['roe']}%"
-                })
-            progress.progress((idx + 1) / len(tickers))
-            
-        if results:
-            df_res = pd.DataFrame(results)
-            st.dataframe(df_res, use_container_width=True, hide_index=True)
-        else:
-            st.error("Koi valid stock nahi mila.")
+                                      "Good" if (vol_ratio >= 1.2 and data['day_change'] > 0) else ("Bad" if (vol_ratio >= 1.5 and data['day_change'] < 0) else "Average"),
+                                      "Bade institutional buyers ki activi
