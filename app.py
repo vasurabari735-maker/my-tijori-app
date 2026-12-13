@@ -5,7 +5,6 @@ import numpy as np
 import requests
 from bs4 import BeautifulSoup
 import xml.etree.ElementTree as ET
-from pypdf import PdfReader
 from google import genai
 
 # --- PAGE CONFIG ---
@@ -54,7 +53,6 @@ def calc_cagr(end_val, start_val, years):
 
 # --- AUTO SCRAPER: NSE FILINGS & COMPANY WEBSITE ---
 def fetch_nse_announcements(symbol_clean):
-    """NSE ki official corporate announcements API se latest filings aur PDF links nikalta hai."""
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         "Accept": "application/json, text/plain, */*",
@@ -80,7 +78,6 @@ def fetch_nse_announcements(symbol_clean):
     return announcements
 
 def scrape_company_website(website_url):
-    """Company ki official website se unke products, business aur operations ka text nikalta hai."""
     if not website_url:
         return ""
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
@@ -333,5 +330,11 @@ if app_mode == "🔍 Single Stock Deep Scan":
                                       "Good" if data['macd_val'] > data['macd_sig'] else "Bad",
                                       "MACD line signal line ke upar ho toh bullish momentum hota hai.")
                     render_ratio_card("Volume Spike (vs 20D Avg)", f"{data['vol_ratio']}x", "> 1.2x (With Price Up)",
-                                      "Good" if (vol_ratio >= 1.2 and data['day_change'] > 0) else ("Bad" if (vol_ratio >= 1.5 and data['day_change'] < 0) else "Average"),
-                                      "Bade institutional buyers ki activi
+                                      "Good" if (data['vol_ratio'] >= 1.2 and data['day_change'] > 0) else ("Bad" if (data['vol_ratio'] >= 1.5 and data['day_change'] < 0) else "Average"),
+                                      "Bade institutional buyers ki activity dikhata hai.")
+
+                    st.markdown("#### 1-Year Price & Moving Averages")
+                    st.line_chart(data['hist'][['Close', 'DMA_50', 'DMA_200']])
+
+                with tab3:
+              
