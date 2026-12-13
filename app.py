@@ -2,8 +2,29 @@ import streamlit as st
 import pandas as pd
 from google import genai
 from engine import analyze_stock_data, get_news_and_sentiment, fetch_nse_announcements, scrape_company_website
+from broker_api import get_angel_live_ltp, get_zerodha_login_url, fetch_zerodha_holdings
 
 st.set_page_config(page_title="My Personal Tijori Pro", page_icon="📈", layout="centered")
+
+# --- PASSWORD PROTECTION ---
+def check_password():
+    if "authenticated" not in st.session_state:
+        st.session_state.authenticated = False
+
+    if not st.session_state.authenticated:
+        st.title("🔒 My Personal Tijori Pro")
+        st.caption("Private Investment Dashboard")
+        pwd = st.text_input("App Password Dalein:", type="password")
+        if st.button("Unlock App 🔓", use_container_width=True):
+            saved_pwd = st.secrets.get("APP_PASSWORD", "1234")
+            if pwd == saved_pwd:
+                st.session_state.authenticated = True
+                st.rerun()
+            else:
+                st.error("❌ Galat Password! Dobara try karein.")
+        st.stop()
+
+check_password()
 
 st.markdown("""
 <style>
@@ -15,13 +36,30 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 st.title("📈 My Personal Tijori Pro")
-st.caption("Auto NSE Filings • Website Scraper • Techno-Funda Analyzer")
+st.caption("Angel One Live • Zerodha Portfolio • Auto NSE & AI")
+
+# --- AUTO-LOAD GEMINI KEY FROM SECRETS ---
+default_gemini = st.secrets.get("GEMINI_API_KEY", "")
 
 with st.sidebar:
-    st.header("🔑 AI Settings")
-    gemini_key = st.text_input("Gemini API Key (Auto AI ke liye):", type="password")
+    st.header("🔑 API & Broker Setup")
+    gemini_key = st.text_input("Gemini API Key:", value=default_gemini, type="password")
+    if default_gemini:
+        st.caption("✅ Gemini Key Secrets se auto-loaded hai.")
+    
+    st.divider()
+    st.subheader("⚡ Angel One (Live Price)")
+    angel_key = st.text_input("SmartAPI Key:", type="password")
+    angel_id = st.text_input("Client ID:")
+    angel_pin = st.text_input("MPIN:", type="password")
+    angel_totp = st.text_input("TOTP Secret Key:", type="password")
 
-app_mode = st.radio("Mode Chunein:", ["🔍 Single Stock Deep Scan", "📋 Watchlist Scanner"], horizontal=True)
+    st.divider()
+    st.subheader("💼 Zerodha (Portfolio Sync)")
+    kite_key = st.text_input("Kite API Key:", type="password")
+    kite_secret = st.text_input("Kite API Secret:", type="password")
+
+app_mode = st.radio("Mode:", ["🔍 Deep Scan", "📋 Watchlist", "💼 My Portfolio"], horizontal=True)
 
 def render_card(name, curr, ideal, status, desc=""):
     cls = "badge-good" if status == "Good" else ("badge-avg" if status == "Average" else "badge-bad")
@@ -39,7 +77,10 @@ def render_card(name, curr, ideal, status, desc=""):
     </div>
     """, unsafe_allow_html=True)
 
-if app_mode == "🔍 Single Stock Deep Scan":
+# ==========================================
+# MODE 1: SINGLE STOCK DEEP SCAN
+# ==========================================
+if app_mode == "🔍 Deep Scan":
     c1, c2 = st.columns([3, 1])
     with c1:
         ticker_raw = st.text_input("Symbol:", value="TCS", label_visibility="collapsed")
@@ -50,6 +91,7 @@ if app_mode == "🔍 Single Stock Deep Scan":
         t_clean = ticker_raw.upper().strip()
         with st.spinner(f"{t_clean} scan ho raha hai..."):
             d = analyze_stock_data(t_clean)
+            live_ltp = get_angel_live_ltp(angel_key, angel_id, angel_pin, angel_totp, t_clean)
 
         if not d:
             st.error("❌ Stock nahi mila! Sahi NSE symbol dalein.")
@@ -59,15 +101,18 @@ if app_mode == "🔍 Single Stock Deep Scan":
             web_url = info.get('website', '')
             news_list, pos_s, neg_s = get_news_and_sentiment(comp_name)
 
+            display_price = live_ltp if live_ltp else d['curr_price']
+            price_source = "⚡ Angel One Live" if live_ltp else "🕒 NSE Delayed"
+
             sent_pts = 18 if pos_s > neg_s else (10 if pos_s == neg_s else 3)
             sent_txt = "🟢 Bullish" if pos_s > neg_s else ("🟡 Neutral" if pos_s == neg_s else "🔴 Bearish")
             score = d["base_score"] + sent_pts
 
             st.subheader(info.get('longName', t_clean))
-            st.caption(f"{'🏦 Finance Mode' if d['is_financial'] else '🏭 Sector: ' + str(info.get('sector', 'N/A'))}")
+            st.caption(f"{'🏦 Finance Mode' if d['is_financial'] else '🏭 Sector: ' + str(info.get('sector', 'N/A'))} | {price_source}")
 
             m1, m2 = st.columns(2)
-            m1.metric("Current Price", f"₹{d['curr_price']}", f"{d['day_change']}%")
+            m1.metric("Market Price", f"₹{display_price}", f"{d['day_change']}%")
             tag = "🟢 STRONG BUY" if score >= 75 else ("🟡 WATCH" if score >= 50 else "🔴 WEAK")
             m2.metric("Health Score", f"{score}/100", tag, delta_color="off")
 
@@ -94,8 +139,8 @@ if app_mode == "🔍 Single Stock Deep Scan":
                     render_card("Promoter Holding", f"{d['promoter_hold']}%", "> 50.0%", "Good" if d['promoter_hold'] >= 50 else ("Average" if d['promoter_hold'] >= 35 else "Bad"), "Promoters ki hissedari")
 
             with t2:
-                render_card("200 DMA Trend", f"₹{d['curr_price']}", f"> ₹{d['dma_200']}", "Good" if d['curr_price'] > d['dma_200'] else "Bad", "Long-term trend")
-                render_card("50 DMA Trend", f"₹{d['curr_price']}", f"> ₹{d['dma_50']}", "Good" if d['curr_price'] > d['dma_50'] else "Bad", "Medium-term trend")
+                render_card("200 DMA Trend", f"₹{display_price}", f"> ₹{d['dma_200']}", "Good" if display_price > d['dma_200'] else "Bad", "Long-term trend")
+                render_card("50 DMA Trend", f"₹{display_price}", f"> ₹{d['dma_50']}", "Good" if display_price > d['dma_50'] else "Bad", "Medium-term trend")
                 render_card("RSI (14-Day)", f"{d['rsi']}", "40 – 65", "Good" if 40 <= d['rsi'] <= 65 else ("Average" if (30 <= d['rsi'] < 40 or 65 < d['rsi'] <= 75) else "Bad"), "Momentum strength")
                 render_card("MACD Crossover", f"{d['macd_val']}", f"> {d['macd_sig']}", "Good" if d['macd_val'] > d['macd_sig'] else "Bad", "Trend crossover")
                 render_card("Volume Spike", f"{d['vol_ratio']}x", "> 1.2x", "Good" if (d['vol_ratio'] >= 1.2 and d['day_change'] > 0) else ("Bad" if (d['vol_ratio'] >= 1.5 and d['day_change'] < 0) else "Average"), "20-Day avg volume ratio")
@@ -146,7 +191,10 @@ News: {news_str}"""
                 st.divider()
                 st.write(info.get('longBusinessSummary', ''))
 
-else:
+# ==========================================
+# MODE 2: WATCHLIST SCANNER
+# ==========================================
+elif app_mode == "📋 Watchlist":
     st.markdown("### 📋 Watchlist Scanner")
     wl = st.text_area("Stocks List:", value="TCS, RELIANCE, HDFCBANK, TATAMOTORS, ITC, INFY")
     if st.button("Scan All 🚀", use_container_width=True):
@@ -166,3 +214,45 @@ else:
             bar.progress((i + 1) / len(tickers))
         if rows:
             st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+# ==========================================
+# MODE 3: ZERODHA PORTFOLIO HEALTH CHECK
+# ==========================================
+else:
+    st.markdown("### 💼 Zerodha Portfolio Health Check")
+    if not kite_key or not kite_secret:
+        st.info("👈 Left sidebar (`>`) mein apni **Zerodha Kite API Key aur Secret** dalein.")
+    else:
+        login_url = get_zerodha_login_url(kite_key)
+        st.markdown(f"**Step 1:** [🔗 Zerodha Kite Login Karein]({login_url}) aur login ke baad browser URL se `request_token=` ke baad wala code copy karein.")
+        req_token = st.text_input("Step 2: Request Token yahan paste karein:")
+        
+        if req_token and st.button("Sync & Scan My Holdings 🚀", use_container_width=True):
+            try:
+                with st.spinner("Zerodha se aapke stocks fetch ho rahe hain..."):
+                    holdings = fetch_zerodha_holdings(kite_key, kite_secret, req_token)
+                
+                if not holdings:
+                    st.warning("Aapke Zerodha account mein abhi koi holding nahi mili.")
+                else:
+                    p_rows = []
+                    bar = st.progress(0)
+                    for idx, h in enumerate(holdings):
+                        sym = h["tradingsymbol"]
+                        qty = h["quantity"]
+                        avg_p = round(h["average_price"], 2)
+                        ltp = round(h["last_price"], 2)
+                        pnl = round((ltp - avg_p) * qty, 2)
+                        
+                        d = analyze_stock_data(sym)
+                        sc = round((d['base_score'] / 80) * 100) if d else 0
+                        verdict = "🟢 Hold/Add" if sc >= 70 else ("🟡 Watch" if sc >= 45 else "🔴 Review/Exit")
+                        
+                        p_rows.append({
+                            "Stock": sym, "Qty": qty, "Avg": f"₹{avg_p}", "LTP": f"₹{ltp}",
+                            "P&L": f"₹{pnl}", "Score": f"{sc}/100", "Action": verdict
+                        })
+                        bar.progress((idx + 1) / len(holdings))
+                    st.dataframe(pd.DataFrame(p_rows), use_container_width=True, hide_index=True)
+            except Exception as e:
+                st.error(f"Zerodha Sync Error: {e}")
