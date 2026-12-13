@@ -1,10 +1,5 @@
 streamlit
 yfinance
 pandas
-pandas-ta
-smartapi-python
-pyotp
-logzero
-websocket-client
+numpy
 requests
-beautifulsoup4
