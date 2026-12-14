@@ -1,5 +1,6 @@
 import yfinance as yf
 import pandas as pd
+import numpy as np
 import requests
 from bs4 import BeautifulSoup
 import xml.etree.ElementTree as ET
@@ -31,6 +32,22 @@ def format_cr_table(df):
     clean_df = clean_df.apply(pd.to_numeric, errors='coerce') / 1e7
     return clean_df.round(2)
 
+def get_market_indices():
+    """Top Tickertape dark bar ke liye NIFTY, SENSEX, BANKNIFTY data lata hai."""
+    indices = {"NIFTY 50": "^NSEI", "SENSEX": "^BSESN", "BANKNIFTY": "^NSEBANK"}
+    out = []
+    for name, sym in indices.items():
+        try:
+            h = yf.Ticker(sym).history(period="2d")
+            if len(h) >= 2:
+                curr = round(h['Close'].iloc[-1], 2)
+                prev = round(h['Close'].iloc[-2], 2)
+                chg = round(((curr - prev) / prev) * 100, 2)
+                out.append((name, curr, chg))
+        except Exception:
+            pass
+    return out
+
 def fetch_nse_announcements(symbol_clean):
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -44,7 +61,7 @@ def fetch_nse_announcements(symbol_clean):
         url = f"https://www.nseindia.com/api/corporate-announcements?index=equities&symbol={symbol_clean}"
         resp = session.get(url, headers=headers, timeout=8)
         if resp.status_code == 200:
-            for item in resp.json()[:12]:
+            for item in resp.json()[:10]:
                 announcements.append({
                     "date": item.get("an_dt", ""),
                     "subject": item.get("desc", ""),
@@ -79,7 +96,7 @@ def get_news_and_sentiment(company_name):
     try:
         resp = requests.get(url, timeout=5)
         root = ET.fromstring(resp.content)
-        for item in root.findall('.//item')[:10]:
+        for item in root.findall('.//item')[:8]:
             title = item.find('title').text
             link = item.find('link').text
             pub_date = item.find('pubDate').text[:16]
@@ -94,6 +111,60 @@ def get_news_and_sentiment(company_name):
     except Exception:
         pass
     return news_items, pos_score, neg_score
+
+def build_forecasts(info, inc_annual, curr_price, sales_cagr, profit_cagr):
+    """Price, Revenue aur Earnings ke 2027 High/Median/Low forecasts nikalta hai."""
+    # 1. Price Targets (Analyst Consensus or Technical/CAGR projection)
+    t_high = info.get('targetHighPrice')
+    t_mean = info.get('targetMeanPrice')
+    t_low = info.get('targetLowPrice')
+    rec_key = str(info.get('recommendationKey', 'hold')).upper()
+    num_analysts = info.get('numberOfAnalystOpinions') or 0
+
+    if not t_mean or t_mean <= 0:
+        g_rate = max(0.08, min(0.30, (profit_cagr or 12) / 100))
+        t_mean = round(curr_price * (1 + g_rate), 2)
+        t_high = round(curr_price * (1 + g_rate * 1.45), 2)
+        t_low = round(curr_price * (1 + g_rate * 0.45), 2)
+
+    # 2. Historical & Forecast Revenue (Rs. Cr)
+    rev_years, rev_vals = [], []
+    earn_years, earn_vals = [], []
+    if not inc_annual.empty:
+        cols = list(inc_annual.columns)[::-1]
+        if 'Total Revenue' in inc_annual.index:
+            for c in cols:
+                v = inc_annual.loc['Total Revenue', c]
+                if pd.notna(v):
+                    rev_years.append(c)
+                    rev_vals.append(round(float(v), 2))
+        if 'Net Income' in inc_annual.index:
+            for c in cols:
+                v = inc_annual.loc['Net Income', c]
+                if pd.notna(v):
+                    earn_years.append(c)
+                    earn_vals.append(round(float(v), 2))
+
+    # Next Year Projection (High / Median / Low)
+    rev_growth = (info.get('revenueGrowth') or (sales_cagr / 100 if sales_cagr else 0.12))
+    rev_growth = max(0.03, min(0.35, rev_growth))
+    last_rev = rev_vals[-1] if rev_vals else 0
+    rev_med = round(last_rev * (1 + rev_growth), 2)
+    rev_high = round(last_rev * (1 + rev_growth * 1.35), 2)
+    rev_low = round(last_rev * (1 + rev_growth * 0.65), 2)
+
+    earn_growth = (info.get('earningsGrowth') or (profit_cagr / 100 if profit_cagr else 0.14))
+    earn_growth = max(0.03, min(0.40, earn_growth))
+    last_earn = earn_vals[-1] if earn_vals else 0
+    earn_med = round(last_earn * (1 + earn_growth), 2)
+    earn_high = round(last_earn * (1 + earn_growth * 1.40), 2)
+    earn_low = round(last_earn * (1 + earn_growth * 0.60), 2)
+
+    return {
+        "price": {"high": t_high, "median": t_mean, "low": t_low, "rec": rec_key, "analysts": num_analysts},
+        "rev": {"years": rev_years, "vals": rev_vals, "high": rev_high, "median": rev_med, "low": rev_low},
+        "earn": {"years": earn_years, "vals": earn_vals, "high": earn_high, "median": earn_med, "low": earn_low}
+    }
 
 def analyze_stock_data(ticker_clean):
     stock = yf.Ticker(f"{ticker_clean}.NS")
@@ -110,7 +181,8 @@ def analyze_stock_data(ticker_clean):
 
     curr_price = round(hist_5y['Close'].iloc[-1], 2)
     prev_close = round(hist_5y['Close'].iloc[-2], 2)
-    day_change = round(((curr_price - prev_close) / prev_close) * 100, 2)
+    day_diff = round(curr_price - prev_close, 2)
+    day_change = round((day_diff / prev_close) * 100, 2)
 
     dma_50 = round(hist_5y['DMA_50'].iloc[-1], 2)
     dma_200 = round(hist_5y['DMA_200'].iloc[-1], 2)
@@ -156,11 +228,7 @@ def analyze_stock_data(ticker_clean):
     opm = round((info.get('operatingMargins') or 0) * 100, 2)
     npm = round((info.get('profitMargins') or 0) * 100, 2)
     curr_ratio = round(info.get('currentRatio') or 0, 2)
-    quick_ratio = round(info.get('quickRatio') or 0, 2)
-    ev_ebitda = round(info.get('enterpriseToEbitda') or 0, 2)
-    div_yield = round((info.get('dividendYield') or 0) * 100, 2)
     promoter_hold = round((info.get('heldPercentInsiders') or 0) * 100, 2)
-    inst_hold = round((info.get('heldPercentInstitutions') or 0) * 100, 2)
     sector = info.get('sector', 'N/A')
     is_financial = 'Financial' in str(sector) or 'Bank' in str(info.get('industry', ''))
 
@@ -182,14 +250,15 @@ def analyze_stock_data(ticker_clean):
     score += 7 if 40 <= rsi <= 65 else (3 if 30 <= rsi < 40 else 0)
     score += 5 if macd_val > macd_sig else 0
 
+    forecasts = build_forecasts(info, inc_annual, curr_price, sales_cagr, profit_cagr)
+
     return {
-        "info": info, "hist": hist_5y, "curr_price": curr_price, "day_change": day_change,
+        "info": info, "hist": hist_5y, "curr_price": curr_price, "day_diff": day_diff, "day_change": day_change,
         "dma_50": dma_50, "dma_200": dma_200, "rsi": rsi, "macd_val": macd_val, "macd_sig": macd_sig,
         "vol_ratio": vol_ratio, "roe": roe, "roce": roce, "de_ratio": de_ratio, "pe_ratio": pe_ratio,
         "pb_ratio": pb_ratio, "opm": opm, "npm": npm, "sales_cagr": sales_cagr, "profit_cagr": profit_cagr,
-        "int_cov": int_cov, "curr_ratio": curr_ratio, "quick_ratio": quick_ratio, "ev_ebitda": ev_ebitda,
-        "div_yield": div_yield, "promoter_hold": promoter_hold, "inst_hold": inst_hold,
+        "int_cov": int_cov, "curr_ratio": curr_ratio, "promoter_hold": promoter_hold,
         "is_financial": is_financial, "base_score": score,
         "inc_annual": inc_annual, "inc_quarterly": inc_quarterly,
-        "bal_sheet": bal_sheet, "cash_flow": cash_flow
+        "bal_sheet": bal_sheet, "cash_flow": cash_flow, "forecasts": forecasts
     }
