@@ -1,5 +1,6 @@
 import streamlit as st
 import pandas as pd
+import plotly.graph_objects as go
 from google import genai
 from engine import analyze_stock_data, get_news_and_sentiment, fetch_nse_announcements, scrape_company_website
 from broker_api import get_angel_live_ltp, fetch_angel_holdings
@@ -26,24 +27,40 @@ def check_password():
 
 check_password()
 
+# --- TIJORI & TICKERTAPE CUSTOM CSS ---
 st.markdown("""
 <style>
-    .badge-good { background-color: #d4edda; color: #155724; padding: 4px 10px; border-radius: 12px; font-weight: bold; font-size: 12px; }
-    .badge-avg { background-color: #fff3cd; color: #856404; padding: 4px 10px; border-radius: 12px; font-weight: bold; font-size: 12px; }
-    .badge-bad { background-color: #f8d7da; color: #721c24; padding: 4px 10px; border-radius: 12px; font-weight: bold; font-size: 12px; }
-    .ratio-card { border: 1px solid #e0e0e0; border-radius: 10px; padding: 12px; margin-bottom: 10px; background-color: #ffffff; }
+    .block-container { padding-top: 1.2rem; padding-bottom: 2rem; }
+    .header-card {
+        background: #ffffff; border: 1px solid #eaecef; border-radius: 14px;
+        padding: 16px; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.03);
+    }
+    .kpi-box {
+        background: #f8f9fb; border-radius: 10px; padding: 10px 12px;
+        border: 1px solid #eceef2; text-align: left; margin-bottom: 8px;
+    }
+    .kpi-label { font-size: 11px; color: #6c757d; text-transform: uppercase; font-weight: 600; }
+    .kpi-val { font-size: 16px; color: #111827; font-weight: 700; margin-top: 2px; }
+    .badge-good { background-color: #dcfce7; color: #166534; padding: 3px 9px; border-radius: 12px; font-weight: 700; font-size: 11px; }
+    .badge-avg { background-color: #fef9c3; color: #854d0e; padding: 3px 9px; border-radius: 12px; font-weight: 700; font-size: 11px; }
+    .badge-bad { background-color: #fee2e2; color: #991b1b; padding: 3px 9px; border-radius: 12px; font-weight: 700; font-size: 11px; }
+    .ratio-card {
+        border: 1px solid #eaecef; border-radius: 10px; padding: 11px 14px;
+        margin-bottom: 8px; background-color: #ffffff;
+    }
+    .timeline-item {
+        border-left: 3px solid #f59e0b; padding-left: 12px; margin-bottom: 14px;
+        background: #fffbeb; padding-top: 8px; padding-bottom: 8px; border-radius: 0 8px 8px 0;
+    }
 </style>
 """, unsafe_allow_html=True)
 
-st.title("📈 My Personal Tijori Pro")
-st.caption("Angel One Live • Auto NSE Filings • AI Analyzer")
-
 # --- AUTO-LOAD GEMINI KEY FROM SECRETS ---
-default_gemini = st.secrets.get("GEMINI_API_KEY", "")
+default_gemini = st.secrets.get("GEMINI_API_KEY", "").strip()
 
 with st.sidebar:
     st.header("🔑 API & Angel One Setup")
-    gemini_key = st.text_input("Gemini API Key:", value=default_gemini, type="password")
+    gemini_key = st.text_input("Gemini API Key:", value=default_gemini, type="password").strip()
     if default_gemini:
         st.caption("✅ Gemini Key auto-loaded hai.")
     
@@ -54,7 +71,10 @@ with st.sidebar:
     angel_pin = st.text_input("MPIN:", type="password")
     angel_totp = st.text_input("TOTP Secret Key:", type="password")
 
-app_mode = st.radio("Mode:", ["🔍 Deep Scan", "📋 Watchlist", "💼 Angel Portfolio"], horizontal=True)
+# Top Brand Header
+st.markdown("### 🟡 TIJORI PRO <span style='font-size:12px; color:#6b7280; font-weight:normal;'>by Personal Terminal</span>", unsafe_allow_html=True)
+
+app_mode = st.radio("Navigation:", ["🔍 Stock Terminal", "📋 Watchlist", "💼 Angel Portfolio"], horizontal=True, label_visibility="collapsed")
 
 def render_card(name, curr, ideal, status, desc=""):
     cls = "badge-good" if status == "Good" else ("badge-avg" if status == "Average" else "badge-bad")
@@ -62,29 +82,92 @@ def render_card(name, curr, ideal, status, desc=""):
     st.markdown(f"""
     <div class="ratio-card">
         <div style="display:flex; justify-content:space-between; align-items:center;">
-            <strong style="font-size:15px; color:#111;">{name}</strong>
+            <strong style="font-size:14px; color:#111;">{name}</strong>
             <span class="{cls}">{ico} {status.upper()}</span>
         </div>
-        <div style="margin-top:6px; font-size:14px; color:#333;">
-            <b>Current:</b> {curr} &nbsp;|&nbsp; <span style="color:#666;"><b>Ideal:</b> {ideal}</span>
+        <div style="margin-top:4px; font-size:13px; color:#374151;">
+            <b>Current:</b> {curr} &nbsp;|&nbsp; <span style="color:#6b7280;"><b>Ideal:</b> {ideal}</span>
         </div>
-        <div style="margin-top:4px; font-size:12px; color:#777;">{desc}</div>
+        <div style="margin-top:2px; font-size:11px; color:#9ca3af;">{desc}</div>
     </div>
     """, unsafe_allow_html=True)
 
+def build_tijori_chart(hist_df, timeframe, chart_type="Price Chart"):
+    """Tijori Finance style interactive area chart with returns badge."""
+    days_map = {"1M": 22, "6M": 126, "1Y": 252, "3Y": 756, "5Y": len(hist_df)}
+    if timeframe == "YTD":
+        curr_year = hist_df.index[-1].year
+        df_sub = hist_df[hist_df.index.year == curr_year]
+    else:
+        n_days = days_map.get(timeframe, 252)
+        df_sub = hist_df.tail(n_days)
+
+    if df_sub.empty:
+        df_sub = hist_df.tail(252)
+
+    start_p = df_sub['Close'].iloc[0]
+    end_p = df_sub['Close'].iloc[-1]
+    ret_pct = round(((end_p - start_p) / start_p) * 100, 2)
+    is_pos = ret_pct >= 0
+    line_color = "#16a34a" if is_pos else "#dc2626"
+    fill_color = "rgba(22, 163, 74, 0.14)" if is_pos else "rgba(220, 38, 38, 0.14)"
+
+    st.markdown(
+        f"<div style='font-size:13px; font-weight:700; color:#4b5563; margin-bottom:4px;'>"
+        f"{timeframe} RETURNS: <span style='color:{line_color}; font-size:15px;'>{'+' if is_pos else ''}{ret_pct}%</span></div>",
+        unsafe_allow_html=True
+    )
+
+    fig = go.Figure()
+    if chart_type == "Price + 50/200 DMA":
+        fig.add_trace(go.Scatter(x=df_sub.index, y=df_sub['Close'], mode='lines', name='Price', line=dict(color=line_color, width=2.2)))
+        fig.add_trace(go.Scatter(x=df_sub.index, y=df_sub['DMA_50'], mode='lines', name='50 DMA', line=dict(color='#f59e0b', width=1.4, dash='dot')))
+        fig.add_trace(go.Scatter(x=df_sub.index, y=df_sub['DMA_200'], mode='lines', name='200 DMA', line=dict(color='#2563eb', width=1.6)))
+    elif chart_type == "Volume Activity":
+        fig.add_trace(go.Bar(x=df_sub.index, y=df_sub['Volume'], name='Volume', marker_color='#94a3b8'))
+    else:
+        fig.add_trace(go.Scatter(
+            x=df_sub.index, y=df_sub['Close'], mode='lines', name='Price',
+            line=dict(color=line_color, width=2.2), fill='tozeroy', fillcolor=fill_color
+        ))
+
+    fig.update_layout(
+        height=290, margin=dict(l=0, r=10, t=10, b=10),
+        paper_bgcolor="white", plot_bgcolor="white",
+        xaxis=dict(showgrid=False, tickformat="%d %b '%y"),
+        yaxis=dict(showgrid=True, gridcolor="#f1f5f9", side="right"),
+        showlegend=(chart_type == "Price + 50/200 DMA"),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+        hovermode="x unified"
+    )
+    st.plotly_chart(fig, use_container_width=True, config={'displayModeBar': False})
+
+def generate_ai_report_safe(api_key, prompt_text):
+    client = genai.Client(api_key=api_key.strip())
+    models_to_try = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite"]
+    last_err = ""
+    for m in models_to_try:
+        try:
+            resp = client.models.generate_content(model=m, contents=prompt_text)
+            return resp.text, None
+        except Exception as e:
+            last_err = str(e)
+            continue
+    return None, last_err
+
 # ==========================================
-# MODE 1: SINGLE STOCK DEEP SCAN
+# MODE 1: TIJORI & TICKERTAPE STOCK TERMINAL
 # ==========================================
-if app_mode == "🔍 Deep Scan":
+if app_mode == "🔍 Stock Terminal":
     c1, c2 = st.columns([3, 1])
     with c1:
-        ticker_raw = st.text_input("Symbol:", value="TCS", label_visibility="collapsed")
+        ticker_raw = st.text_input("Search NSE Stock:", value="TCS", label_visibility="collapsed", placeholder="Enter NSE Symbol (e.g. SWANCORP, JKTYRE, TCS)")
     with c2:
-        st.button("Scan 🚀", use_container_width=True)
+        st.button("Search 🔍", use_container_width=True)
 
     if ticker_raw:
         t_clean = ticker_raw.upper().strip()
-        with st.spinner(f"{t_clean} scan ho raha hai..."):
+        with st.spinner(f"{t_clean} load ho raha hai..."):
             d = analyze_stock_data(t_clean)
             live_ltp = get_angel_live_ltp(angel_key, angel_id, angel_pin, angel_totp, t_clean)
 
@@ -92,158 +175,158 @@ if app_mode == "🔍 Deep Scan":
             st.error("❌ Stock nahi mila! Sahi NSE symbol dalein.")
         else:
             info = d["info"]
-            comp_name = info.get('shortName', t_clean)
+            comp_name = info.get('longName', t_clean)
+            short_name = info.get('shortName', t_clean)
             web_url = info.get('website', '')
-            news_list, pos_s, neg_s = get_news_and_sentiment(comp_name)
+            news_list, pos_s, neg_s = get_news_and_sentiment(short_name)
 
             display_price = live_ltp if live_ltp else d['curr_price']
-            price_source = "⚡ Angel One Live" if live_ltp else "🕒 NSE Delayed"
-
+            price_source = "⚡ Angel One Live" if live_ltp else "🕒 NSE EOD/Delayed"
             sent_pts = 18 if pos_s > neg_s else (10 if pos_s == neg_s else 3)
-            sent_txt = "🟢 Bullish" if pos_s > neg_s else ("🟡 Neutral" if pos_s == neg_s else "🔴 Bearish")
             score = d["base_score"] + sent_pts
+            chg_color = "#16a34a" if d['day_change'] >= 0 else "#dc2626"
 
-            st.subheader(info.get('longName', t_clean))
-            st.caption(f"{'🏦 Finance Mode' if d['is_financial'] else '🏭 Sector: ' + str(info.get('sector', 'N/A'))} | {price_source}")
+            # --- TIJORI TOP HEADER CARD ---
+            st.markdown(f"""
+            <div class="header-card">
+                <div style="display:flex; justify-content:space-between; align-items:flex-start;">
+                    <div>
+                        <div style="font-size:20px; font-weight:800; color:#111827;">{comp_name}</div>
+                        <div style="font-size:12px; color:#6b7280; margin-top:2px;">
+                            NSE: <b>{t_clean}</b> • {info.get('sector', 'N/A')} • {price_source}
+                        </div>
+                    </div>
+                    <div style="text-align:right;">
+                        <div style="font-size:22px; font-weight:800; color:#111827;">₹{display_price}</div>
+                        <div style="font-size:13px; font-weight:700; color:{chg_color};">
+                            {'▲' if d['day_change'] >= 0 else '▼'} {d['day_change']}%
+                        </div>
+                    </div>
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
 
-            m1, m2 = st.columns(2)
-            m1.metric("Market Price", f"₹{display_price}", f"{d['day_change']}%")
-            tag = "🟢 STRONG BUY" if score >= 75 else ("🟡 WATCH" if score >= 50 else "🔴 WEAK")
-            m2.metric("Health Score", f"{score}/100", tag, delta_color="off")
+            # --- TIJORI MAIN TABS ---
+            tab_ov, tab_fin, tab_rat, tab_tl, tab_ai = st.tabs([
+                "📌 Overview", "📑 Financials", "📊 Ratios", "⏳ Timeline", "🤖 AI Insights"
+            ])
 
-            t1, t2, t3, t4 = st.tabs(["📊 Fundamentals", "📈 Technicals", "📰 News", "🏢 Auto NSE & AI"])
+            # 1. OVERVIEW TAB (Price Chart + Key KPIs + Snapshot)
+            with tab_ov:
+                ch_col1, ch_col2 = st.columns([2, 3])
+                with ch_col1:
+                    chart_mode = st.selectbox("Chart View:", ["Price Chart", "Price + 50/200 DMA", "Volume Activity"], label_visibility="collapsed")
+                with ch_col2:
+                    tf = st.radio("Period:", ["1M", "6M", "YTD", "1Y", "3Y", "5Y"], index=3, horizontal=True, label_visibility="collapsed")
 
-            with t1:
-                if d["is_financial"]:
-                    render_card("ROE", f"{d['roe']}%", "> 15.0%", "Good" if d['roe'] >= 15 else ("Average" if d['roe'] >= 11 else "Bad"), "Return on Equity")
-                    render_card("P/B Ratio", f"{d['pb_ratio']}", "< 2.50", "Good" if 0 < d['pb_ratio'] <= 2.5 else ("Average" if d['pb_ratio'] <= 4 else "Bad"), "Price to Book Value")
-                    render_card("Net Margin", f"{d['npm']}%", "> 18.0%", "Good" if d['npm'] >= 18 else ("Average" if d['npm'] >= 12 else "Bad"), "Net Profit Margin")
-                    render_card("3-Yr Profit CAGR", f"{d['profit_cagr']}%", "> 15.0%", "Good" if d['profit_cagr'] >= 15 else ("Average" if d['profit_cagr'] >= 8 else "Bad"), "3-Year Profit Growth")
+                build_tijori_chart(d['hist'], tf, chart_mode)
+
+                # Tickertape Key Metrics Grid
+                st.markdown("#### Key Valuation & Return Metrics")
+                mcap_cr = round((info.get('marketCap') or 0) / 1e7, 2)
+                k1, k2, k3 = st.columns(3)
+                k1.markdown(f"<div class='kpi-box'><div class='kpi-label'>Market Cap</div><div class='kpi-val'>₹{mcap_cr:,.0f} Cr</div></div>", unsafe_allow_html=True)
+                k2.markdown(f"<div class='kpi-box'><div class='kpi-label'>Stock P/E</div><div class='kpi-val'>{d['pe_ratio']}</div></div>", unsafe_allow_html=True)
+                k3.markdown(f"<div class='kpi-box'><div class='kpi-label'>Price to Book</div><div class='kpi-val'>{d['pb_ratio']}</div></div>", unsafe_allow_html=True)
+
+                k4, k5, k6 = st.columns(3)
+                k4.markdown(f"<div class='kpi-box'><div class='kpi-label'>ROCE / ROE</div><div class='kpi-val'>{d['roce']}% / {d['roe']}%</div></div>", unsafe_allow_html=True)
+                k5.markdown(f"<div class='kpi-box'><div class='kpi-label'>Debt / Equity</div><div class='kpi-val'>{d['de_ratio']}</div></div>", unsafe_allow_html=True)
+                k6.markdown(f"<div class='kpi-box'><div class='kpi-label'>Health Score</div><div class='kpi-val'>{score} / 100</div></div>", unsafe_allow_html=True)
+
+                # Snapshot & What to Watch Sub-tabs (Like Tijori Screenshot)
+                sub_snap, sub_watch = st.tabs(["📋 Business Snapshot", "👀 What to Watch & Technicals"])
+                with sub_snap:
+                    st.write(info.get('longBusinessSummary', 'Business summary uplabdh nahi hai.'))
+                    st.caption(f"52W High: ₹{info.get('fiftyTwoWeekHigh', 'N/A')} | 52W Low: ₹{info.get('fiftyTwoWeekLow', 'N/A')} | Div Yield: {d['div_yield']}% | Promoter Holding: {d['promoter_hold']}%")
+                with sub_watch:
+                    render_card("200 DMA Trend", f"₹{display_price}", f"> ₹{d['dma_200']}", "Good" if display_price > d['dma_200'] else "Bad", "Long-term institutional trend")
+                    render_card("50 DMA Trend", f"₹{display_price}", f"> ₹{d['dma_50']}", "Good" if display_price > d['dma_50'] else "Bad", "Medium-term swing momentum")
+                    render_card("RSI (14-Day)", f"{d['rsi']}", "40 – 65", "Good" if 40 <= d['rsi'] <= 65 else ("Average" if (30 <= d['rsi'] < 40 or 65 < d['rsi'] <= 75) else "Bad"), "Overbought / Oversold indicator")
+                    render_card("MACD Signal", f"{d['macd_val']}", f"> {d['macd_sig']}", "Good" if d['macd_val'] > d['macd_sig'] else "Bad", "Momentum crossover")
+
+            # 2. FINANCIALS TAB (Quarterly Results, Annual P&L, Balance Sheet, Cash Flow)
+            with tab_fin:
+                st.caption("All figures in **₹ Crores (Cr.)** — Horizontal scroll karke sabhi saal/quarters dekhein.")
+                fin_sub = st.radio("Statement Chunein:", ["Quarterly Results", "Annual P&L", "Balance Sheet", "Cash Flow"], horizontal=True)
+
+                if fin_sub == "Quarterly Results":
+                    if not d["inc_quarterly"].empty:
+                        key_rows = [r for r in ['Total Revenue', 'Operating Income', 'EBITDA', 'Interest Expense', 'Pretax Income', 'Tax Provision', 'Net Income', 'Basic EPS'] if r in d["inc_quarterly"].index]
+                        st.dataframe(d["inc_quarterly"].loc[key_rows] if key_rows else d["inc_quarterly"].head(12), use_container_width=True)
+                    else:
+                        st.info("Quarterly data uplabdh nahi hai.")
+
+                elif fin_sub == "Annual P&L":
+                    if not d["inc_annual"].empty:
+                        key_rows = [r for r in ['Total Revenue', 'Gross Profit', 'Operating Income', 'EBITDA', 'Interest Expense', 'Pretax Income', 'Net Income'] if r in d["inc_annual"].index]
+                        st.dataframe(d["inc_annual"].loc[key_rows] if key_rows else d["inc_annual"].head(12), use_container_width=True)
+                    else:
+                        st.info("Annual P&L data uplabdh nahi hai.")
+
+                elif fin_sub == "Balance Sheet":
+                    if not d["bal_sheet"].empty:
+                        key_rows = [r for r in ['Total Assets', 'Total Liabilities Net Minority Interest', 'Total Equity Gross Minority Interest', 'Total Debt', 'Cash And Cash Equivalents', 'Net Tangible Assets', 'Working Capital'] if r in d["bal_sheet"].index]
+                        st.dataframe(d["bal_sheet"].loc[key_rows] if key_rows else d["bal_sheet"].head(14), use_container_width=True)
+                    else:
+                        st.info("Balance Sheet data uplabdh nahi hai.")
+
                 else:
-                    if d['de_ratio'] > 1.5 or d['roe'] < 8 or d['profit_cagr'] < 0:
-                        st.warning("⚠️ Red Flag: High Debt, Low ROE, ya Negative Profit Growth.")
-                    render_card("ROE", f"{d['roe']}%", "> 18.0%", "Good" if d['roe'] >= 18 else ("Average" if d['roe'] >= 12 else "Bad"), "Return on Equity")
-                    render_card("ROCE", f"{d['roce']}%", "> 20.0%", "Good" if d['roce'] >= 20 else ("Average" if d['roce'] >= 12 else "Bad"), "Return on Capital Employed")
-                    render_card("Debt-to-Equity", f"{d['de_ratio']}", "< 0.50", "Good" if d['de_ratio'] <= 0.5 else ("Average" if d['de_ratio'] <= 1.2 else "Bad"), "Karz ka ratio")
-                    render_card("3-Yr Sales CAGR", f"{d['sales_cagr']}%", "> 15.0%", "Good" if d['sales_cagr'] >= 15 else ("Average" if d['sales_cagr'] >= 8 else "Bad"), "Bikri badhne ki raftar")
-                    render_card("3-Yr Profit CAGR", f"{d['profit_cagr']}%", "> 18.0%", "Good" if d['profit_cagr'] >= 18 else ("Average" if d['profit_cagr'] >= 10 else "Bad"), "Munafa badhne ki raftar")
-                    render_card("Interest Coverage", f"{d['int_cov']}x", "> 5.0x", "Good" if d['int_cov'] >= 5 else ("Average" if d['int_cov'] >= 2 else "Bad"), "Byaj chukane ki shamta")
-                    render_card("Operating Margin", f"{d['opm']}%", "> 18.0%", "Good" if d['opm'] >= 18 else ("Average" if d['opm'] >= 10 else "Bad"), "Core business margin")
-                    render_card("P/E Ratio", f"{d['pe_ratio']}", "< 25.0", "Good" if 0 < d['pe_ratio'] <= 25 else ("Average" if d['pe_ratio'] <= 40 else "Bad"), "Valuation ratio")
-                    render_card("Current Ratio", f"{d['curr_ratio']}", "> 1.50", "Good" if d['curr_ratio'] >= 1.5 else ("Average" if d['curr_ratio'] >= 1 else "Bad"), "Short-term liquidity")
-                    render_card("Promoter Holding", f"{d['promoter_hold']}%", "> 50.0%", "Good" if d['promoter_hold'] >= 50 else ("Average" if d['promoter_hold'] >= 35 else "Bad"), "Promoters ki hissedari")
+                    if not d["cash_flow"].empty:
+                        key_rows = [r for r in ['Operating Cash Flow', 'Investing Cash Flow', 'Financing Cash Flow', 'Capital Expenditure', 'Free Cash Flow'] if r in d["cash_flow"].index]
+                        st.dataframe(d["cash_flow"].loc[key_rows] if key_rows else d["cash_flow"].head(10), use_container_width=True)
+                    else:
+                        st.info("Cash Flow data uplabdh nahi hai.")
 
-            with t2:
-                render_card("200 DMA Trend", f"₹{display_price}", f"> ₹{d['dma_200']}", "Good" if display_price > d['dma_200'] else "Bad", "Long-term trend")
-                render_card("50 DMA Trend", f"₹{display_price}", f"> ₹{d['dma_50']}", "Good" if display_price > d['dma_50'] else "Bad", "Medium-term trend")
-                render_card("RSI (14-Day)", f"{d['rsi']}", "40 – 65", "Good" if 40 <= d['rsi'] <= 65 else ("Average" if (30 <= d['rsi'] < 40 or 65 < d['rsi'] <= 75) else "Bad"), "Momentum strength")
-                render_card("MACD Crossover", f"{d['macd_val']}", f"> {d['macd_sig']}", "Good" if d['macd_val'] > d['macd_sig'] else "Bad", "Trend crossover")
-                render_card("Volume Spike", f"{d['vol_ratio']}x", "> 1.2x", "Good" if (d['vol_ratio'] >= 1.2 and d['day_change'] > 0) else ("Bad" if (d['vol_ratio'] >= 1.5 and d['day_change'] < 0) else "Average"), "20-Day avg volume ratio")
-                st.line_chart(d['hist'][['Close', 'DMA_50', 'DMA_200']])
+            # 3. RATIOS TAB (Tijori Categorized Ratios + Health Ratings)
+            with tab_rat:
+                st.markdown("#### Categorized Financial Ratios")
+                rat_df = pd.DataFrame([
+                    {"Category": "Profitability", "Ratio": "ROE (%)", "Current": f"{d['roe']}%", "Ideal": "> 18.0%"},
+                    {"Category": "Profitability", "Ratio": "ROCE (%)", "Current": f"{d['roce']}%", "Ideal": "> 20.0%"},
+                    {"Category": "Profitability", "Ratio": "Operating Margin (%)", "Current": f"{d['opm']}%", "Ideal": "> 18.0%"},
+                    {"Category": "Profitability", "Ratio": "Net Profit Margin (%)", "Current": f"{d['npm']}%", "Ideal": "> 12.0%"},
+                    {"Category": "Growth", "Ratio": "3-Yr Sales CAGR (%)", "Current": f"{d['sales_cagr']}%", "Ideal": "> 15.0%"},
+                    {"Category": "Growth", "Ratio": "3-Yr Profit CAGR (%)", "Current": f"{d['profit_cagr']}%", "Ideal": "> 18.0%"},
+                    {"Category": "Solvency", "Ratio": "Debt to Equity", "Current": f"{d['de_ratio']}", "Ideal": "< 0.50"},
+                    {"Category": "Solvency", "Ratio": "Interest Coverage", "Current": f"{d['int_cov']}x", "Ideal": "> 5.0x"},
+                    {"Category": "Liquidity", "Ratio": "Current Ratio", "Current": f"{d['curr_ratio']}", "Ideal": "> 1.50"},
+                    {"Category": "Liquidity", "Ratio": "Quick Ratio", "Current": f"{d['quick_ratio']}", "Ideal": "> 1.00"},
+                    {"Category": "Valuation", "Ratio": "P/E Ratio", "Current": f"{d['pe_ratio']}", "Ideal": "< 25.0"},
+                    {"Category": "Valuation", "Ratio": "Price to Book (P/B)", "Current": f"{d['pb_ratio']}", "Ideal": "< 3.0"},
+                    {"Category": "Valuation", "Ratio": "EV / EBITDA", "Current": f"{d['ev_ebitda']}", "Ideal": "< 15.0"},
+                ])
+                st.dataframe(rat_df, use_container_width=True, hide_index=True)
 
-            with t3:
-                st.info(f"News Sentiment: {sent_txt} (Pos: {pos_s} | Neg: {neg_s})")
+                st.markdown("#### Quick Health Check Cards")
+                render_card("ROE", f"{d['roe']}%", "> 18.0%", "Good" if d['roe'] >= 18 else ("Average" if d['roe'] >= 12 else "Bad"), "Return on Shareholders Equity")
+                render_card("ROCE", f"{d['roce']}%", "> 20.0%", "Good" if d['roce'] >= 20 else ("Average" if d['roce'] >= 12 else "Bad"), "Return on Capital Employed")
+                render_card("Debt-to-Equity", f"{d['de_ratio']}", "< 0.50", "Good" if d['de_ratio'] <= 0.5 else ("Average" if d['de_ratio'] <= 1.2 else "Bad"), "Leverage & Debt Risk")
+                render_card("3-Yr Sales & Profit CAGR", f"{d['sales_cagr']}% / {d['profit_cagr']}%", "> 15% / 18%", "Good" if (d['sales_cagr'] >= 15 and d['profit_cagr'] >= 18) else ("Average" if d['profit_cagr'] >= 8 else "Bad"), "Consistent compounding")
+
+            # 4. TIMELINE TAB (Tijori Style Chronological Feed: NSE Filings + News)
+            with tab_tl:
+                st.markdown("#### ⏳ Company Event & Filing Timeline")
+                with st.spinner("NSE filings aur news timeline load ho rahi hai..."):
+                    nse_data = fetch_nse_announcements(t_clean)
+
+                if nse_data:
+                    for ann in nse_data[:8]:
+                        pdf_html = f" &nbsp;|&nbsp; <a href='{ann['pdf_url']}' target='_blank'>📄 View PDF</a>" if ann['pdf_url'] else ""
+                        st.markdown(f"""
+                        <div class="timeline-item">
+                            <div style="font-size:11px; color:#b45309; font-weight:700;">🏛️ NSE CORPORATE FILING • {ann['date']}</div>
+                            <div style="font-size:14px; font-weight:700; color:#111827; margin-top:2px;">{ann['subject']}{pdf_html}</div>
+                            <div style="font-size:12px; color:#4b5563; margin-top:3px;">{ann['details'][:180]}</div>
+                        </div>
+                        """, unsafe_allow_html=True)
+
+                st.markdown("#### 📰 Recent Market News")
                 for n in news_list:
                     st.markdown(f"**{n['sentiment']}** — [{n['title']}]({n['link']})  \n<small style='color:gray;'>{n['date']}</small>", unsafe_allow_html=True)
                     st.divider()
 
-            with t4:
-                st.markdown("### 🌐 Auto NSE & Website AI Report")
-                if st.button("⚡ Fetch NSE, Website & Generate AI Report", use_container_width=True):
-                    with st.spinner("NSE filings aur company website scan ho rahi hai..."):
-                        nse_data = fetch_nse_announcements(t_clean)
-                        web_text = scrape_company_website(web_url)
-
-                    if nse_data:
-                        st.markdown("#### 🏛️ Latest NSE Filings")
-                        for ann in nse_data[:5]:
-                            pdf_md = f" — [📄 PDF]({ann['pdf_url']})" if ann['pdf_url'] else ""
-                            st.markdown(f"- **{ann['date']}**: {ann['subject']}{pdf_md}")
-                    else:
-                        st.info("NSE direct feed busy hai; Website aur News se report banayi ja rahi hai.")
-
-                    if not gemini_key:
-                        st.warning("👈 AI report ke liye left sidebar (`>`) mein Gemini API Key dalein.")
-                    else:
-                        with st.spinner("AI Tijori Report bana raha hai..."):
-                            nse_str = "\n".join([f"- {a['date']}: {a['subject']} ({a['details']})" for a in nse_data])
-                            news_str = "\n".join([f"- {n['title']}" for n in news_list])
-                            prompt = f"""Analyze Indian NSE stock {comp_name} ({t_clean}) in simple Hinglish like Tijori Finance:
-1. Products & Revenue Segments
-2. Latest Expansion, Orders & Capex (from NSE filings & news)
-3. Key Raw Materials, Clients & NSE Competitors
-4. Short & Long Term AI Verdict
-
-Data:
-Summary: {info.get('longBusinessSummary', '')}
-Website: {web_text}
-NSE Filings: {nse_str}
-News: {news_str}"""
-                            client = genai.Client(api_key=gemini_key)
-                            resp = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
-                            st.markdown(resp.text)
-
-                st.divider()
-                st.write(info.get('longBusinessSummary', ''))
-
-# ==========================================
-# MODE 2: WATCHLIST SCANNER
-# ==========================================
-elif app_mode == "📋 Watchlist":
-    st.markdown("### 📋 Watchlist Scanner")
-    wl = st.text_area("Stocks List:", value="TCS, RELIANCE, HDFCBANK, TATAMOTORS, ITC, INFY")
-    if st.button("Scan All 🚀", use_container_width=True):
-        tickers = [t.strip().upper() for t in wl.split(",") if t.strip()]
-        rows = []
-        bar = st.progress(0)
-        for i, t in enumerate(tickers):
-            d = analyze_stock_data(t)
-            if d:
-                sc = round((d['base_score'] / 80) * 100)
-                rows.append({
-                    "Stock": t, "Price": f"₹{d['curr_price']}", "Score": f"{sc}/100",
-                    "Verdict": "🟢 Strong" if sc >= 70 else ("🟡 Avg" if sc >= 45 else "🔴 Weak"),
-                    "200DMA": "Above" if d['curr_price'] > d['dma_200'] else "Below",
-                    "RSI": d['rsi'], "ROE": f"{d['roe']}%"
-                })
-            bar.progress((i + 1) / len(tickers))
-        if rows:
-            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
-
-# ==========================================
-# MODE 3: ANGEL ONE PORTFOLIO HEALTH CHECK
-# ==========================================
-else:
-    st.markdown("### 💼 Angel One Portfolio Health Check")
-    if not all([angel_key, angel_id, angel_pin, angel_totp]):
-        st.info("👈 Left sidebar (`>>`) mein apni **Angel One SmartAPI Key, Client ID, MPIN aur TOTP Secret** dalein.")
-    else:
-        if st.button("Sync & Scan My Angel One Holdings 🚀", use_container_width=True):
-            with st.spinner("Angel One se aapke holdings fetch ho rahe hain..."):
-                holdings, err = fetch_angel_holdings(angel_key, angel_id, angel_pin, angel_totp)
-            
-            if err:
-                st.error(f"❌ {err}")
-            elif not holdings:
-                st.warning("Aapke Angel One account mein abhi koi holding nahi mili.")
-            else:
-                p_rows = []
-                bar = st.progress(0)
-                for idx, h in enumerate(holdings):
-                    raw_sym = h.get("tradingsymbol", "")
-                    sym = raw_sym.replace("-EQ", "").strip()
-                    qty = int(h.get("quantity", 0))
-                    avg_p = round(float(h.get("averageprice", 0)), 2)
-                    ltp = round(float(h.get("ltp", 0)), 2)
-                    pnl = round((ltp - avg_p) * qty, 2)
-                    
-                    d = analyze_stock_data(sym)
-                    sc = round((d['base_score'] / 80) * 100) if d else 0
-                    verdict = "🟢 Hold/Add" if sc >= 70 else ("🟡 Watch" if sc >= 45 else "🔴 Review/Exit")
-                    
-                    p_rows.append({
-                        "Stock": sym, "Qty": qty, "Avg": f"₹{avg_p}", "LTP": f"₹{ltp}",
-                        "P&L": f"₹{pnl}", "Score": f"{sc}/100", "Action": verdict
-                    })
-                    bar.progress((idx + 1) / len(holdings))
-                st.dataframe(pd.DataFrame(p_rows), use_container_width=True, hide_index=True)
+            # 5. AI INSIGHTS TAB (Tijori Snapshot + What to Watch Generator)
+            with tab_ai:
+                st.markdown("### 🤖 Tijori-Style AI Research Note")
+                st.ca
