@@ -24,7 +24,6 @@ def calc_cagr(end_val, start_val, years):
     return 0.0
 
 def format_cr_table(df):
-    """Financial DataFrame ko Rs. Crores mein clean format karta hai."""
     if df is None or df.empty:
         return pd.DataFrame()
     clean_df = df.copy()
@@ -123,7 +122,6 @@ def analyze_stock_data(ticker_clean):
     curr_vol = hist_5y['Volume'].iloc[-1]
     vol_ratio = round(curr_vol / avg_vol, 2) if avg_vol > 0 else 1.0
 
-    # Statements in Crores
     inc_annual = format_cr_table(stock.financials)
     inc_quarterly = format_cr_table(stock.quarterly_financials)
     bal_sheet = format_cr_table(stock.balance_sheet)
