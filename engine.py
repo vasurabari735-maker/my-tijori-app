@@ -33,7 +33,6 @@ def format_cr_table(df):
     return clean_df.round(2)
 
 def get_market_indices():
-    """Top Tickertape dark bar ke liye NIFTY, SENSEX, BANKNIFTY data lata hai."""
     indices = {"NIFTY 50": "^NSEI", "SENSEX": "^BSESN", "BANKNIFTY": "^NSEBANK"}
     out = []
     for name, sym in indices.items():
@@ -113,8 +112,6 @@ def get_news_and_sentiment(company_name):
     return news_items, pos_score, neg_score
 
 def build_forecasts(info, inc_annual, curr_price, sales_cagr, profit_cagr):
-    """Price, Revenue aur Earnings ke 2027 High/Median/Low forecasts nikalta hai."""
-    # 1. Price Targets (Analyst Consensus or Technical/CAGR projection)
     t_high = info.get('targetHighPrice')
     t_mean = info.get('targetMeanPrice')
     t_low = info.get('targetLowPrice')
@@ -127,7 +124,6 @@ def build_forecasts(info, inc_annual, curr_price, sales_cagr, profit_cagr):
         t_high = round(curr_price * (1 + g_rate * 1.45), 2)
         t_low = round(curr_price * (1 + g_rate * 0.45), 2)
 
-    # 2. Historical & Forecast Revenue (Rs. Cr)
     rev_years, rev_vals = [], []
     earn_years, earn_vals = [], []
     if not inc_annual.empty:
@@ -145,7 +141,6 @@ def build_forecasts(info, inc_annual, curr_price, sales_cagr, profit_cagr):
                     earn_years.append(c)
                     earn_vals.append(round(float(v), 2))
 
-    # Next Year Projection (High / Median / Low)
     rev_growth = (info.get('revenueGrowth') or (sales_cagr / 100 if sales_cagr else 0.12))
     rev_growth = max(0.03, min(0.35, rev_growth))
     last_rev = rev_vals[-1] if rev_vals else 0
