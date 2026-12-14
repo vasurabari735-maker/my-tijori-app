@@ -23,6 +23,15 @@ def calc_cagr(end_val, start_val, years):
         return round(((end_val / start_val) ** (1 / years) - 1) * 100, 2)
     return 0.0
 
+def format_cr_table(df):
+    """Financial DataFrame ko Rs. Crores mein clean format karta hai."""
+    if df is None or df.empty:
+        return pd.DataFrame()
+    clean_df = df.copy()
+    clean_df.columns = [c.strftime("%b '%y") if hasattr(c, "strftime") else str(c) for c in clean_df.columns]
+    clean_df = clean_df.apply(pd.to_numeric, errors='coerce') / 1e7
+    return clean_df.round(2)
+
 def fetch_nse_announcements(symbol_clean):
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -36,7 +45,7 @@ def fetch_nse_announcements(symbol_clean):
         url = f"https://www.nseindia.com/api/corporate-announcements?index=equities&symbol={symbol_clean}"
         resp = session.get(url, headers=headers, timeout=8)
         if resp.status_code == 200:
-            for item in resp.json()[:10]:
+            for item in resp.json()[:12]:
                 announcements.append({
                     "date": item.get("an_dt", ""),
                     "subject": item.get("desc", ""),
@@ -71,7 +80,7 @@ def get_news_and_sentiment(company_name):
     try:
         resp = requests.get(url, timeout=5)
         root = ET.fromstring(resp.content)
-        for item in root.findall('.//item')[:8]:
+        for item in root.findall('.//item')[:10]:
             title = item.find('title').text
             link = item.find('link').text
             pub_date = item.find('pubDate').text[:16]
@@ -90,29 +99,35 @@ def get_news_and_sentiment(company_name):
 def analyze_stock_data(ticker_clean):
     stock = yf.Ticker(f"{ticker_clean}.NS")
     info = stock.info
-    hist = stock.history(period="1y")
+    hist_5y = stock.history(period="5y")
 
-    if hist.empty or ('currentPrice' not in info and 'regularMarketPrice' not in info):
+    if hist_5y.empty or ('currentPrice' not in info and 'regularMarketPrice' not in info):
         return None
 
-    curr_price = round(hist['Close'].iloc[-1], 2)
-    prev_close = round(hist['Close'].iloc[-2], 2)
+    hist_5y['DMA_50'] = hist_5y['Close'].rolling(window=50).mean()
+    hist_5y['DMA_200'] = hist_5y['Close'].rolling(window=200).mean()
+    hist_5y['RSI'] = calc_rsi(hist_5y['Close'], 14)
+    macd_line, signal_line = calc_macd(hist_5y['Close'])
+
+    curr_price = round(hist_5y['Close'].iloc[-1], 2)
+    prev_close = round(hist_5y['Close'].iloc[-2], 2)
     day_change = round(((curr_price - prev_close) / prev_close) * 100, 2)
 
-    hist['DMA_50'] = hist['Close'].rolling(window=50).mean()
-    hist['DMA_200'] = hist['Close'].rolling(window=200).mean()
-    hist['RSI'] = calc_rsi(hist['Close'], 14)
-    macd_line, signal_line = calc_macd(hist['Close'])
-
-    dma_50 = round(hist['DMA_50'].iloc[-1], 2)
-    dma_200 = round(hist['DMA_200'].iloc[-1], 2)
-    rsi = round(hist['RSI'].iloc[-1], 2)
+    dma_50 = round(hist_5y['DMA_50'].iloc[-1], 2)
+    dma_200 = round(hist_5y['DMA_200'].iloc[-1], 2)
+    rsi = round(hist_5y['RSI'].iloc[-1], 2)
     macd_val = round(macd_line.iloc[-1], 2)
     macd_sig = round(signal_line.iloc[-1], 2)
 
-    avg_vol = hist['Volume'].tail(20).mean()
-    curr_vol = hist['Volume'].iloc[-1]
+    avg_vol = hist_5y['Volume'].tail(20).mean()
+    curr_vol = hist_5y['Volume'].iloc[-1]
     vol_ratio = round(curr_vol / avg_vol, 2) if avg_vol > 0 else 1.0
+
+    # Statements in Crores
+    inc_annual = format_cr_table(stock.financials)
+    inc_quarterly = format_cr_table(stock.quarterly_financials)
+    bal_sheet = format_cr_table(stock.balance_sheet)
+    cash_flow = format_cr_table(stock.cashflow)
 
     sales_cagr, profit_cagr, int_cov, roce = 0.0, 0.0, 0.0, 0.0
     try:
@@ -143,7 +158,11 @@ def analyze_stock_data(ticker_clean):
     opm = round((info.get('operatingMargins') or 0) * 100, 2)
     npm = round((info.get('profitMargins') or 0) * 100, 2)
     curr_ratio = round(info.get('currentRatio') or 0, 2)
+    quick_ratio = round(info.get('quickRatio') or 0, 2)
+    ev_ebitda = round(info.get('enterpriseToEbitda') or 0, 2)
+    div_yield = round((info.get('dividendYield') or 0) * 100, 2)
     promoter_hold = round((info.get('heldPercentInsiders') or 0) * 100, 2)
+    inst_hold = round((info.get('heldPercentInstitutions') or 0) * 100, 2)
     sector = info.get('sector', 'N/A')
     is_financial = 'Financial' in str(sector) or 'Bank' in str(info.get('industry', ''))
 
@@ -166,10 +185,13 @@ def analyze_stock_data(ticker_clean):
     score += 5 if macd_val > macd_sig else 0
 
     return {
-        "info": info, "hist": hist, "curr_price": curr_price, "day_change": day_change,
+        "info": info, "hist": hist_5y, "curr_price": curr_price, "day_change": day_change,
         "dma_50": dma_50, "dma_200": dma_200, "rsi": rsi, "macd_val": macd_val, "macd_sig": macd_sig,
         "vol_ratio": vol_ratio, "roe": roe, "roce": roce, "de_ratio": de_ratio, "pe_ratio": pe_ratio,
         "pb_ratio": pb_ratio, "opm": opm, "npm": npm, "sales_cagr": sales_cagr, "profit_cagr": profit_cagr,
-        "int_cov": int_cov, "curr_ratio": curr_ratio, "promoter_hold": promoter_hold,
-        "is_financial": is_financial, "base_score": score
+        "int_cov": int_cov, "curr_ratio": curr_ratio, "quick_ratio": quick_ratio, "ev_ebitda": ev_ebitda,
+        "div_yield": div_yield, "promoter_hold": promoter_hold, "inst_hold": inst_hold,
+        "is_financial": is_financial, "base_score": score,
+        "inc_annual": inc_annual, "inc_quarterly": inc_quarterly,
+        "bal_sheet": bal_sheet, "cash_flow": cash_flow
     }
